@@ -1,1 +1,11 @@
-/target
+target/
+debug/
+pawel/
+output/
+out/
+.vscode/
+
+**/*.rs.bk
+*.pdb
+**/mutants.out*/
+rustc-ice-*.txt
