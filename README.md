@@ -65,11 +65,13 @@ ZPR_audio_embedding_visualization/
 | :--- | :--- |
 | `GET /` | Serwuje interfejs webowy (`static/index.html`). |
 | `POST /api/audio` | Przyjmuje pliki audio (`multipart/form-data`), wylicza embeddingi w ONNX, zapisuje w `AppState` i zwraca zaktualizowane współrzędne 2D. |
-| `POST /api/embeddings` | Importuje lub podmienia gotowe wektory embeddingów (JSON / CSV) z pominięciem sieci ONNX i przelicza wykres. |
+| `POST /api/embeddings` | Importuje gotowe wektory embeddingów (JSON / CSV) z pominięciem sieci ONNX; każdy import dodaje nowy element (nie podmienia istniejących) i przelicza wykres. |
 | `DELETE /api/embeddings/{id}` | Usuwa wybrany utwór lub zewnętrzny embedding z aktywnej przestrzeni. |
 | `POST /api/search` | Przyjmuje zapytanie tekstowe (`JSON`), liczy embedding tekstu i zwraca ranking `similarity score` dla wszystkich elementów. |
 | `POST /api/project` | Przelicza współrzędne 2D dla wybranej metody (`umap` / `tsne`) i parametrów bez ponownego uruchamiania modelu AI. |
 | `GET /audio/{plik}` | Strumieniuje wskazany plik dźwiękowy do odtwarzacza `<audio>` w przeglądarce. |
+
+<!-- TODO: plik audio wskazywać identyfikatorem nadanym przez serwer (np. `GET /api/tracks/{id}/audio`), a nie nazwą pliku. Oryginalna nazwa jest tylko metadaną do wyświetlenia i nigdy nie trafia do ścieżki: chroni to przed ścieżkami typu `../../` oraz przed nazwami zastrzeżonymi na Windows (`con`, `aux`, `nul`). -->
 
 ---
 
