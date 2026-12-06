@@ -2,6 +2,7 @@
 name = "ZPR_audio_embedding_visualization"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
@@ -37,3 +38,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
