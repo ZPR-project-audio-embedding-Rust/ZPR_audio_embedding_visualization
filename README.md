@@ -17,7 +17,7 @@ Aplikacja działa w architekturze klient–serwer: wielowątkowy backend w Ruśc
 
 ## Stos technologiczny
 
-- **Backend & API:** Rust, `axum`, `tokio`, `tower-http`, `serde` / `serde_json`, `csv`
+- **Backend & API:** Rust, `axum`, `tokio`, `tower-http`, `serde` / `serde_json`, `zip`
 - **Wnioskowanie ML:** `ort` (ONNX Runtime), `hf-hub` (automatyczne pobieranie wag z Hugging Face), `tokenizers`, `ndarray`
 - **Przetwarzanie audio:** `symphonia`, `rubato`, `realfft`
 - **Redukcja wymiarowości:** `manifolds-rs` (UMAP i t-SNE)
@@ -65,7 +65,7 @@ ZPR_audio_embedding_visualization/
 | :--- | :--- |
 | `GET /` | Serwuje interfejs webowy (`static/index.html`). |
 | `POST /api/audio` | Przyjmuje pliki audio (`multipart/form-data`), wylicza embeddingi w ONNX, zapisuje w `AppState` i zwraca zaktualizowane współrzędne 2D. |
-| `POST /api/embeddings` | Importuje gotowe wektory embeddingów (JSON / CSV) z pominięciem sieci ONNX; każdy import dodaje nowy element (nie podmienia istniejących) i przelicza wykres. |
+| `POST /api/embeddings` | Importuje gotowe wektory embeddingów (pliki `.json` lub archiwum `.zip`) z pominięciem sieci ONNX; każdy import dodaje nowy element (nie podmienia istniejących) i przelicza wykres. |
 | `DELETE /api/embeddings/{id}` | Usuwa wybrany utwór lub zewnętrzny embedding z aktywnej przestrzeni. |
 | `POST /api/search` | Przyjmuje zapytanie tekstowe (`JSON`), liczy embedding tekstu i zwraca ranking `similarity score` dla wszystkich elementów. |
 | `POST /api/project` | Przelicza współrzędne 2D dla wybranej metody (`umap` / `tsne`) i parametrów bez ponownego uruchamiania modelu AI. |
