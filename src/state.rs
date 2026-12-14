@@ -1,38 +1,96 @@
-use std::sync::{Arc, RwLock};
+use std::{
+    f32::consts::PI,
+    fmt,
+    sync::{Arc, RwLock},
+};
 
-use crate::api::dto::ProjectionMethod;
-use ndarray::Array1;
 use uuid::Uuid;
 
-pub trait EmbeddingModel: Send + Sync {
-    fn embed(&self, audio_bytes: &[u8]) -> Result<Array1<f32>, String>;
-}
-#[derive(Debug)]
-pub struct MockEmbeddingModel;
+use crate::{
+    api::dto::{EmbeddingPoint, ProjectionMethod, WorkspaceResponse},
+    embedder::{Embedding, EmbeddingModel},
+};
 
-impl EmbeddingModel for MockEmbeddingModel {
-    fn embed(&self, _audio_bytes: &[u8]) -> Result<Array1<f32>, String> {
-        Ok(Array1::zeros(128))
-    }
-}
-
-struct TrackEntry {
-    id: Uuid,
-    name: String,
-    embedding: Array1<f32>,
-    x: i32,
-    y: i32,
-    audio_bytes: Option<Vec<u8>>,
-    content_type: Option<String>,
+#[derive(Debug, Clone)]
+pub struct TrackEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub embedding: Embedding,
+    pub x: f32,
+    pub y: f32,
+    pub audio_bytes: Option<Vec<u8>>,
+    pub content_type: Option<String>,
 }
 
-struct WorkspaceData {
+#[derive(Debug, Default)]
+pub struct WorkspaceData {
     pub tracks: Vec<TrackEntry>,
     pub method: ProjectionMethod,
 }
 
+impl WorkspaceData {
+    pub fn to_response(&self, scores: Option<&[f32]>) -> WorkspaceResponse {
+        let points = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(idx, track)| EmbeddingPoint {
+                id: track.id,
+                name: track.name.clone(),
+                x: track.x,
+                y: track.y,
+                has_audio: track.audio_bytes.is_some(),
+                similarity_score: scores.and_then(|s| s.get(idx).copied()),
+            })
+            .collect();
+
+        WorkspaceResponse {
+            points,
+            method: self.method,
+        }
+    }
+
+    pub fn recompute_layout(&mut self) {
+        let total = self.tracks.len();
+        if total == 0 {
+            return;
+        }
+        if total == 1 {
+            if let Some(first) = self.tracks.first_mut() {
+                first.x = 0.0;
+                first.y = 0.0;
+            }
+            return;
+        }
+
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            let angle = 2.0 * PI * (i as f32) / (total as f32);
+            track.x = angle.cos();
+            track.y = angle.sin();
+        }
+    }
+}
+
 #[derive(Clone)]
-struct AppState {
+pub struct AppState {
     pub embedder: Arc<dyn EmbeddingModel>,
     pub workspace: Arc<RwLock<WorkspaceData>>,
+}
+
+impl AppState {
+    pub fn new(embedder: Arc<dyn EmbeddingModel>) -> Self {
+        Self {
+            embedder,
+            workspace: Arc::new(RwLock::new(WorkspaceData::default())),
+        }
+    }
+}
+
+impl fmt::Debug for AppState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppState")
+            .field("embedder_model", &self.embedder.name())
+            .field("workspace", &self.workspace)
+            .finish()
+    }
 }
