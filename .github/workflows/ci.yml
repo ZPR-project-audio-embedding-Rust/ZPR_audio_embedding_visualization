@@ -60,3 +60,18 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check.sh integration
+
+  release-build:
+    name: Release build (${{ matrix.os }})
+    if: github.event_name == 'pull_request'
+    needs: [lint, unit-tests]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh build
