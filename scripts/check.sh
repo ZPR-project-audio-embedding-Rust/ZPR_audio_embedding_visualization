@@ -26,17 +26,22 @@ integration() {
     fi
 }
 
+build() {
+    cargo build --locked --release
+}
+
 case "${1:-all}" in
     lint) lint ;;
     unit) unit ;;
     integration) integration ;;
+    build) build ;;
     all)
         lint
         unit
         integration
         ;;
     *)
-        echo "usage: $0 [lint|unit|integration|all]" >&2
+        echo "usage: $0 [lint|unit|integration|build|all]" >&2
         exit 2
         ;;
 esac
