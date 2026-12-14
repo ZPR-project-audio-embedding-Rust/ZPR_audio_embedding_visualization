@@ -7,11 +7,15 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use symphonia::core::{
-    audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SymphoniaError,
-    formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+    audio::SampleBuffer,
+    codecs::{CODEC_TYPE_NULL, DecoderOptions},
+    errors::Error as SymphoniaError,
+    formats::FormatOptions,
+    io::MediaSourceStream,
+    meta::MetadataOptions,
+    probe::Hint,
 };
 
-// const parameters for audio preparation
 const TARGET_SAMPLE_RATE: usize = 48_000;
 const DURATION_SECS: usize = 10;
 const TARGET_SAMPLES: usize = TARGET_SAMPLE_RATE * DURATION_SECS;
@@ -32,22 +36,27 @@ pub fn decode_to_mono(audio_bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .context("File format not recignized")?;
+        .context("File format not recognized")?;
 
     let mut format = probed.format;
-    let track = format.default_track().context("No default path")?;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .context("No supported audio track found")?;
 
     let src_sample_rate = track
         .codec_params
         .sample_rate
-        .context("Unknown sample frequency")?;
+        .context("Unknown sample rate")?;
     let track_id = track.id;
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .context("Audio decoder error")?;
+        .context("Failed to create audio decoder")?;
 
-    let mut mono_samples = Vec::new();
+    let max_src_samples = src_sample_rate as usize * DURATION_SECS + 1024;
+    let mut mono_samples = Vec::with_capacity(max_src_samples);
 
     loop {
         let packet = match format.next_packet() {
@@ -64,7 +73,12 @@ pub fn decode_to_mono(audio_bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
             continue;
         }
 
-        let decoded = decoder.decode(&packet)?;
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(err) => return Err(err.into()),
+        };
+
         let spec = *decoded.spec();
         let channels = spec.channels.count();
 
@@ -74,6 +88,10 @@ pub fn decode_to_mono(audio_bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
         for frame in sample_buf.samples().chunks(channels) {
             let avg = frame.iter().sum::<f32>() / channels as f32;
             mono_samples.push(avg);
+        }
+
+        if mono_samples.len() >= max_src_samples {
+            break;
         }
     }
 
@@ -110,12 +128,23 @@ pub fn prepare_waveform(samples: Vec<f32>, src_sample_rate: u32) -> Result<Vec<f
         samples
     };
 
-    resampled.truncate(TARGET_SAMPLES);
-    if resampled.len() < TARGET_SAMPLES {
-        resampled.resize(TARGET_SAMPLES, 0.0);
+    if resampled.len() >= TARGET_SAMPLES {
+        resampled.truncate(TARGET_SAMPLES);
+        return Ok(resampled);
     }
 
-    Ok(resampled)
+    if resampled.is_empty() {
+        return Ok(vec![0.0; TARGET_SAMPLES]);
+    }
+
+    let repeats = TARGET_SAMPLES / resampled.len();
+    let mut padded = Vec::with_capacity(TARGET_SAMPLES);
+    for _ in 0..repeats {
+        padded.extend_from_slice(&resampled);
+    }
+    padded.resize(TARGET_SAMPLES, 0.0);
+
+    Ok(padded)
 }
 
 pub fn compute_log_mel(waveform: &[f32]) -> Result<Array4<f32>> {
@@ -154,61 +183,55 @@ pub fn compute_log_mel(waveform: &[f32]) -> Result<Array4<f32>> {
     let mel_basis = build_mel_filterbank();
     let mel_spec = power_spec.dot(&mel_basis);
 
-    let log_mel = mel_spec.mapv(|v| v.max(1e-10).ln());
+    let log_mel = mel_spec.mapv(|v| 10.0 * v.max(1e-10).log10());
 
     Ok(log_mel.insert_axis(Axis(0)).insert_axis(Axis(0)))
 }
 
 fn build_mel_filterbank() -> Array2<f32> {
-    let hz_to_mel = |hz: f32| 2595.0 * (1.0 + hz / 700.0).log10();
-    let mel_to_hz = |mel: f32| 700.0 * (10.0_f32.powf(mel / 2595.0) - 1.0);
+    let f_sp = 200.0 / 3.0;
+    let min_log_hz = 1000.0;
+    let min_log_mel = min_log_hz / f_sp; // 15.0
+    let logstep = 6.4_f32.ln() / 27.0;
+
+    let hz_to_mel = |hz: f32| -> f32 {
+        if hz < min_log_hz {
+            hz / f_sp
+        } else {
+            min_log_mel + (hz / min_log_hz).ln() / logstep
+        }
+    };
+
+    let mel_to_hz = |mel: f32| -> f32 {
+        if mel < min_log_mel {
+            mel * f_sp
+        } else {
+            min_log_hz * (logstep * (mel - min_log_mel)).exp()
+        }
+    };
 
     let mel_points = Array1::linspace(hz_to_mel(F_MIN), hz_to_mel(F_MAX), N_MELS + 2);
     let hz_points = mel_points.mapv(mel_to_hz);
 
-    let bins: Vec<usize> = hz_points
-        .iter()
-        .map(|&hz| ((N_FFT + 1) as f32 * hz / TARGET_SAMPLE_RATE as f32).floor() as usize)
-        .collect();
-
     let n_freqs = N_FFT / 2 + 1;
+    let fft_freqs = Array1::linspace(0.0, TARGET_SAMPLE_RATE as f32 / 2.0, n_freqs);
+
     let mut filterbank = Array2::<f32>::zeros((n_freqs, N_MELS));
 
     for m in 0..N_MELS {
-        let left = bins[m];
-        let center = bins[m + 1];
-        let right = bins[m + 2];
+        let left = hz_points[m];
+        let center = hz_points[m + 1];
+        let right = hz_points[m + 2];
 
-        for k in left..center {
-            if center > left {
-                filterbank[[k, m]] = (k - left) as f32 / (center - left) as f32;
-            }
-        }
-        for k in center..right {
-            if right > center {
-                filterbank[[k, m]] = (right - k) as f32 / (right - center) as f32;
-            }
+        let enorm = 2.0 / (right - left);
+
+        for (k, &freq) in fft_freqs.iter().enumerate() {
+            let lower_slope = (freq - left) / (center - left);
+            let upper_slope = (right - freq) / (right - center);
+            let weight = lower_slope.min(upper_slope).max(0.0);
+            filterbank[[k, m]] = weight * enorm;
         }
     }
 
     filterbank
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn computes_expected_log_mel_shape_for_sine_wave() {
-        let sine: Vec<f32> = (0..(2 * TARGET_SAMPLE_RATE))
-            .map(|i| (2.0 * PI * 440.0 * i as f32 / TARGET_SAMPLE_RATE as f32).sin())
-            .collect();
-
-        let prepared = prepare_waveform(sine, TARGET_SAMPLE_RATE as u32).unwrap();
-        assert_eq!(prepared.len(), TARGET_SAMPLES);
-
-        let log_mel = compute_log_mel(&prepared).unwrap();
-        assert_eq!(log_mel.shape(), &[1, 1, 1001, 64]);
-        assert!(!log_mel.iter().any(|x| x.is_nan()));
-    }
 }

@@ -1,13 +1,17 @@
+use std::sync::Mutex;
+
+use anyhow::Result;
+use hf_hub::HFClient;
+use ort::{environment::Environment, session::Session, value::Tensor};
+
 use crate::embedder::{
     ClapVariant, Embedding, EmbeddingModel,
     audio::{compute_log_mel, decode_to_mono, prepare_waveform},
     l2_normalize,
     text::TextPreprocessor,
 };
-use anyhow::Result;
-use hf_hub::HFClient;
-use ort::{session::Session, value::Tensor};
-use std::sync::Mutex;
+
+static ORT_ENV: Mutex<Option<Environment>> = Mutex::new(None);
 
 #[derive(Debug)]
 pub struct ClapEmbedder {
@@ -17,10 +21,22 @@ pub struct ClapEmbedder {
     text_preprocessor: TextPreprocessor,
 }
 
+fn get_or_init_environment() -> Result<Environment> {
+    let mut guard = ORT_ENV
+        .lock()
+        .map_err(|e| anyhow::anyhow!("ORT environment lock poisoned: {e}"))?;
+
+    if let Some(env) = guard.as_ref() {
+        return Ok(env.clone());
+    }
+
+    let env = ort::init().with_name("clap").build()?;
+    *guard = Some(env.clone());
+    Ok(env)
+}
+
 impl ClapEmbedder {
     pub async fn load(variant: ClapVariant) -> Result<Self> {
-        let environment = ort::init().with_name("clap").build()?;
-
         let hf_client = HFClient::new()?;
         let (owner, repo_name) = variant.hf_repo();
         let repo = hf_client.model(owner, repo_name);
@@ -41,9 +57,16 @@ impl ClapEmbedder {
             .send()
             .await?;
 
-        let text_session = Session::builder(&environment)?.commit_from_file(text_file)?;
-        let audio_session = Session::builder(&environment)?.commit_from_file(audio_file)?;
-        let text_preprocessor = TextPreprocessor::from_file(tokenizer_file)?;
+        let environment = get_or_init_environment()?;
+
+        let (text_session, audio_session, text_preprocessor) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let text_session = Session::builder(&environment)?.commit_from_file(text_file)?;
+                let audio_session = Session::builder(&environment)?.commit_from_file(audio_file)?;
+                let text_preprocessor = TextPreprocessor::from_file(tokenizer_file)?;
+                Ok((text_session, audio_session, text_preprocessor))
+            })
+            .await??;
 
         Ok(Self {
             clap_variant: variant,

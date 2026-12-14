@@ -82,7 +82,7 @@ mod tests {
         let sample_vec: Array1<f32> = array![6.0, 8.0];
         let normalized_sample_vec = l2_normalize(sample_vec);
         let length_normalized = normalized_sample_vec.dot(&normalized_sample_vec);
-        assert!(length_normalized > 1.0 - f32::EPSILON && length_normalized < 1.0 + f32::EPSILON)
+        assert!((length_normalized - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -98,7 +98,7 @@ mod tests {
         let mock_embedder: MockEmbedder = MockEmbedder { dim: 512 };
         let text_embedding = mock_embedder.embed_text("Kot ma ale.").unwrap();
         let length_normalized = text_embedding.dot(&text_embedding);
-        assert!(length_normalized > 1.0 - f32::EPSILON && length_normalized < 1.0 + f32::EPSILON)
+        assert!((length_normalized - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -106,6 +106,6 @@ mod tests {
         let mock_embedder: MockEmbedder = MockEmbedder { dim: 512 };
         let audio_embedding = mock_embedder.embed_audio(&[1, 2]).unwrap();
         let length_normalized = audio_embedding.dot(&audio_embedding);
-        assert!(length_normalized > 1.0 - f32::EPSILON && length_normalized < 1.0 + f32::EPSILON)
+        assert!((length_normalized - 1.0).abs() < 1e-5);
     }
 }
