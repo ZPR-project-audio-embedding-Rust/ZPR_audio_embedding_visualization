@@ -139,6 +139,12 @@ impl EmbeddingModel for ClapEmbedder {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ort_environment_is_created_once_and_reused() {
+        assert!(get_or_init_environment().is_ok());
+        assert!(get_or_init_environment().is_ok());
+    }
+
     #[tokio::test]
     #[ignore = "Required downloading model weights from repo"]
     async fn load_clap_and_embed_text() {

@@ -235,3 +235,98 @@ fn build_mel_filterbank() -> Array2<f32> {
 
     filterbank
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // helper function to generate a simple WAV file with 16-bit PCM samples
+    fn wav_16bit(sample_rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let block_align = channels * 2;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn computes_expected_log_mel_shape_for_sine_wave() {
+        let sine: Vec<f32> = (0..(2 * TARGET_SAMPLE_RATE))
+            .map(|i| (2.0 * PI * 440.0 * i as f32 / TARGET_SAMPLE_RATE as f32).sin())
+            .collect();
+
+        let prepared = prepare_waveform(sine, TARGET_SAMPLE_RATE as u32).unwrap();
+        assert_eq!(prepared.len(), TARGET_SAMPLES);
+
+        let log_mel = compute_log_mel(&prepared).unwrap();
+        assert_eq!(log_mel.shape(), &[1, 1, 1001, 64]);
+        assert!(!log_mel.iter().any(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn mel_filterbank_slaney_scale_and_normalization() {
+        let expected = [
+            (0, 2, 0.015_012),
+            (10, 14, 0.014_263),
+            (32, 50, 0.006_809),
+            (63, 283, 0.001_313),
+        ];
+        let filterbank = build_mel_filterbank();
+
+        for (band, peak_bin, peak_weight) in expected {
+            let (bin, weight) = filterbank.column(band).iter().copied().enumerate().fold(
+                (0, 0.0_f32),
+                |best, (k, w)| if w > best.1 { (k, w) } else { best },
+            );
+            assert_eq!(bin, peak_bin, "band {band}");
+            assert!((weight - peak_weight).abs() < 1e-6, "band {band}: {weight}");
+        }
+    }
+
+    #[test]
+    fn short_clip_padding() {
+        let clip: Vec<f32> = (1..=3 * TARGET_SAMPLE_RATE).map(|i| i as f32).collect();
+        let prepared = prepare_waveform(clip.clone(), TARGET_SAMPLE_RATE as u32).unwrap();
+
+        assert_eq!(prepared.len(), TARGET_SAMPLES);
+        assert_eq!(prepared[..9 * TARGET_SAMPLE_RATE], clip.repeat(3)[..]);
+        assert!(prepared[9 * TARGET_SAMPLE_RATE..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn clip_cut_to_ten_seconds() {
+        let clip: Vec<f32> = (0..12 * TARGET_SAMPLE_RATE).map(|i| i as f32).collect();
+        let prepared = prepare_waveform(clip.clone(), TARGET_SAMPLE_RATE as u32).unwrap();
+
+        assert_eq!(prepared, clip[..TARGET_SAMPLES]);
+    }
+
+    #[test]
+    fn decodes_stereo_to_mono() {
+        let frames: Vec<i16> = [8192, 24576].repeat(1000);
+        let (mono, sample_rate) = decode_to_mono(&wav_16bit(44_100, 2, &frames)).unwrap();
+
+        assert_eq!(sample_rate, 44_100);
+        assert_eq!(mono.len(), 1000);
+        assert!(mono.iter().all(|&v| (v - 0.5).abs() < 1e-4));
+    }
+
+    #[test]
+    fn rejects_bytes_that_are_not_audio() {
+        assert!(decode_to_mono(b"definitely not an audio file").is_err());
+    }
+}
