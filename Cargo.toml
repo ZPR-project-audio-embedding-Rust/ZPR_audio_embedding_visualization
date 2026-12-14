@@ -20,12 +20,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # --- ML ---
 ort = "2.0.0-rc.15"
 hf-hub = "1.0"
-tokenizers = "0.23"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 ndarray = "0.17"
 
 # --- Dekodowanie i przetwarzanie sygnału audio ---
-symphonia = { version = "0.6", features = ["all"] }
-rubato = "5.1"
+symphonia = { version = "0.5", features = ["all"] }
+rubato = "0.16"
 realfft = "3.5"
 
 # --- Redukcja wymiarowości ---
