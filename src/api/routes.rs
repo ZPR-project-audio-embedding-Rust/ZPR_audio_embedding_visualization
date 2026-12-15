@@ -1,18 +1,18 @@
+use crate::{
+    api::dto::{
+        ErrorResponse, ImportedEmbedding, ProjectRequest, SearchRequest, WorkspaceResponse,
+    },
+    embedder::{Embedding, l2_normalize},
+    state::{AppState, TrackEntry},
+};
 use axum::{
     Json,
     extract::{Multipart, Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
+use std::sync::Arc;
 use uuid::Uuid;
-
-use crate::{
-    api::dto::{
-        ErrorResponse, ImportedEmbedding, ProjectRequest, SearchRequest, WorkspaceResponse,
-    },
-    embedder::Embedding,
-    state::{AppState, TrackEntry},
-};
 
 #[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
@@ -76,11 +76,18 @@ pub async fn upload_audio(
     }
 
     let mut new_entries = Vec::with_capacity(uploaded_files.len());
+
     for (name, content_type, bytes) in uploaded_files {
-        let embedding = state
-            .embedder
-            .embed_audio(&bytes)
-            .map_err(|e| ApiError::bad_request(format!("Failed to embed '{name}': {e}")))?;
+        let embedder = Arc::clone(&state.embedder);
+        let task_name = name.clone();
+
+        let (bytes, embedding) = tokio::task::spawn_blocking(move || {
+            let emb = embedder.embed_audio(&bytes)?;
+            Ok::<_, anyhow::Error>((bytes, emb))
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Audio embedding task panicked: {e}")))?
+        .map_err(|e| ApiError::bad_request(format!("Failed to embed '{task_name}': {e}")))?;
 
         new_entries.push(TrackEntry {
             id: Uuid::new_v4(),
@@ -137,10 +144,17 @@ pub async fn import_embeddings(
                 )));
             }
 
+            if !record.embedding.iter().all(|v| v.is_finite()) {
+                return Err(ApiError::bad_request(format!(
+                    "Embedding '{}' contains NaN or infinite values",
+                    record.name
+                )));
+            }
+
             imported_entries.push(TrackEntry {
                 id: Uuid::new_v4(),
                 name: record.name,
-                embedding: Embedding::from_vec(record.embedding),
+                embedding: l2_normalize(Embedding::from_vec(record.embedding)),
                 x: 0.0,
                 y: 0.0,
                 audio_bytes: None,
@@ -194,9 +208,12 @@ pub async fn search_by_text(
         return Err(ApiError::bad_request("Search query cannot be empty"));
     }
 
-    let query_embedding = state
-        .embedder
-        .embed_text(&req.query)
+    let embedder = Arc::clone(&state.embedder);
+    let query = req.query;
+
+    let query_embedding = tokio::task::spawn_blocking(move || embedder.embed_text(&query))
+        .await
+        .map_err(|e| ApiError::internal(format!("Text embedding task panicked: {e}")))?
         .map_err(|e| ApiError::internal(format!("Text embedding failed: {e}")))?;
 
     let workspace = state
