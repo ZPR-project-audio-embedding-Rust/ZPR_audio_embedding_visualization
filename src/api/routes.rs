@@ -56,10 +56,7 @@ pub async fn upload_audio(
         .await
         .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
     {
-        let file_name = field
-            .file_name()
-            .unwrap_or("untitled_audio")
-            .to_string();
+        let file_name = field.file_name().unwrap_or("untitled_audio").to_string();
         let content_type = field
             .content_type()
             .unwrap_or("application/octet-stream")
@@ -153,7 +150,9 @@ pub async fn import_embeddings(
     }
 
     if imported_entries.is_empty() {
-        return Err(ApiError::bad_request("No embeddings found in uploaded data"));
+        return Err(ApiError::bad_request(
+            "No embeddings found in uploaded data",
+        ));
     }
 
     let mut workspace = state
