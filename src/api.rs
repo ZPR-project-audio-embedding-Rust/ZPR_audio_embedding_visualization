@@ -13,7 +13,6 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(routes::index))
         .route("/api/health", get(routes::health))
-        .route("/api/workspace", get(routes::get_workspace))
         .route("/api/audio", post(routes::upload_audio))
         .route("/api/embeddings", post(routes::import_embeddings))
         .route("/api/embeddings/{id}", delete(routes::delete_embedding))
