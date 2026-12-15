@@ -89,19 +89,15 @@ impl EmbeddingModel for ClapEmbedder {
     fn embed_text(&self, text: &str) -> Result<Embedding> {
         let tokenized = self.text_preprocessor.encode(text)?;
 
-        let input_ids_tensor = Tensor::from_array(tokenized.input_ids)?;
-        let attention_mask_tensor = Tensor::from_array(tokenized.attention_mask)?;
-
-        let inputs = ort::inputs![
-            "input_ids" => input_ids_tensor,
-            "attention_mask" => attention_mask_tensor,
-        ];
-
+        let input_ids = Tensor::from_array(tokenized.input_ids)?;
         let mut session = self
             .text_session
             .lock()
-            .map_err(|e| anyhow::anyhow!("Error: {e}"))?;
-        let outputs = session.run(inputs)?;
+            .map_err(|e| anyhow::anyhow!("Text session lock poisoned: {e}"))?;
+
+        let outputs = session.run(ort::inputs![
+            "input_ids" => input_ids,
+        ])?;
 
         let embedded_text: Embedding = outputs[0]
             .try_extract_array::<f32>()?
