@@ -1,12 +1,20 @@
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
-use zpr_audio_embedding_visualization::api::router;
+use zpr_audio_embedding_visualization::{api::router, embedder::MockEmbedder, state::AppState};
+
+fn test_state() -> AppState {
+    AppState::new(Arc::new(MockEmbedder::new(512)))
+}
 
 #[tokio::test]
 async fn index_serves_html_page() {
-    let response = router()
+    let response = router(test_state())
         .oneshot(Request::get("/").body(Body::empty()).unwrap())
         .await
         .unwrap();
