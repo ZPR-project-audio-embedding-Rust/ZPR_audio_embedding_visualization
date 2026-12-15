@@ -1,0 +1,277 @@
+use crate::{
+    api::dto::{
+        ErrorResponse, ImportedEmbedding, ProjectRequest, SearchRequest, WorkspaceResponse,
+    },
+    embedder::{Embedding, l2_normalize},
+    state::{AppState, TrackEntry},
+};
+use axum::{
+    Json,
+    extract::{Multipart, Path, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+};
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Debug)]
+pub struct ApiError(pub StatusCode, pub String);
+
+impl ApiError {
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.into())
+    }
+
+    fn not_found(msg: impl Into<String>) -> Self {
+        Self(StatusCode::NOT_FOUND, msg.into())
+    }
+
+    fn internal(msg: impl Into<String>) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(ErrorResponse::new(self.1))).into_response()
+    }
+}
+
+pub async fn index() -> Html<&'static str> {
+    Html(include_str!("../../static/index.html"))
+}
+
+pub async fn health() -> &'static str {
+    "ok"
+}
+
+pub async fn upload_audio(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let mut uploaded_files: Vec<(String, String, Vec<u8>)> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
+    {
+        let file_name = field.file_name().unwrap_or("untitled_audio").to_string();
+        let content_type = field
+            .content_type()
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("Failed to read uploaded file: {e}")))?;
+
+        if !bytes.is_empty() {
+            uploaded_files.push((file_name, content_type, bytes.to_vec()));
+        }
+    }
+
+    if uploaded_files.is_empty() {
+        return Err(ApiError::bad_request("No non-empty audio files provided"));
+    }
+
+    let mut new_entries = Vec::with_capacity(uploaded_files.len());
+
+    for (name, content_type, bytes) in uploaded_files {
+        let embedder = Arc::clone(&state.embedder);
+        let task_name = name.clone();
+
+        let (bytes, embedding) = tokio::task::spawn_blocking(move || {
+            let emb = embedder.embed_audio(&bytes)?;
+            Ok::<_, anyhow::Error>((bytes, emb))
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Audio embedding task panicked: {e}")))?
+        .map_err(|e| ApiError::bad_request(format!("Failed to embed '{task_name}': {e}")))?;
+
+        new_entries.push(TrackEntry {
+            id: Uuid::new_v4(),
+            name,
+            embedding,
+            x: 0.0,
+            y: 0.0,
+            audio_bytes: Some(bytes),
+            content_type: Some(content_type),
+        });
+    }
+
+    let mut workspace = state
+        .workspace
+        .write()
+        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+    workspace.tracks.extend(new_entries);
+    workspace.recompute_layout();
+
+    Ok(Json(workspace.to_response(None)))
+}
+
+pub async fn import_embeddings(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let expected_dim = state.embedder.dim();
+    let mut imported_entries = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
+    {
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("Failed to read file: {e}")))?;
+
+        if bytes.is_empty() {
+            continue;
+        }
+
+        let records: Vec<ImportedEmbedding> = serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::bad_request(format!("Invalid embeddings JSON: {e}")))?;
+
+        for record in records {
+            if record.embedding.len() != expected_dim {
+                return Err(ApiError::bad_request(format!(
+                    "Embedding '{}' has dim {}, expected {}",
+                    record.name,
+                    record.embedding.len(),
+                    expected_dim
+                )));
+            }
+
+            if !record.embedding.iter().all(|v| v.is_finite()) {
+                return Err(ApiError::bad_request(format!(
+                    "Embedding '{}' contains NaN or infinite values",
+                    record.name
+                )));
+            }
+
+            imported_entries.push(TrackEntry {
+                id: Uuid::new_v4(),
+                name: record.name,
+                embedding: l2_normalize(Embedding::from_vec(record.embedding)),
+                x: 0.0,
+                y: 0.0,
+                audio_bytes: None,
+                content_type: None,
+            });
+        }
+    }
+
+    if imported_entries.is_empty() {
+        return Err(ApiError::bad_request(
+            "No embeddings found in uploaded data",
+        ));
+    }
+
+    let mut workspace = state
+        .workspace
+        .write()
+        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+    workspace.tracks.extend(imported_entries);
+    workspace.recompute_layout();
+
+    Ok(Json(workspace.to_response(None)))
+}
+
+pub async fn delete_embedding(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let mut workspace = state
+        .workspace
+        .write()
+        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+
+    let pos = workspace
+        .tracks
+        .iter()
+        .position(|t| t.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("Track with id {id} not found")))?;
+
+    workspace.tracks.remove(pos);
+    workspace.recompute_layout();
+
+    Ok(Json(workspace.to_response(None)))
+}
+
+pub async fn search_by_text(
+    State(state): State<AppState>,
+    Json(req): Json<SearchRequest>,
+) -> Result<Json<WorkspaceResponse>, ApiError> {
+    if req.query.trim().is_empty() {
+        return Err(ApiError::bad_request("Search query cannot be empty"));
+    }
+
+    let embedder = Arc::clone(&state.embedder);
+    let query = req.query;
+
+    let query_embedding = tokio::task::spawn_blocking(move || embedder.embed_text(&query))
+        .await
+        .map_err(|e| ApiError::internal(format!("Text embedding task panicked: {e}")))?
+        .map_err(|e| ApiError::internal(format!("Text embedding failed: {e}")))?;
+
+    let workspace = state
+        .workspace
+        .read()
+        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+
+    let scores: Vec<f32> = workspace
+        .tracks
+        .iter()
+        .map(|track| track.embedding.dot(&query_embedding))
+        .collect();
+
+    Ok(Json(workspace.to_response(Some(&scores))))
+}
+
+pub async fn reproject_workspace(
+    State(state): State<AppState>,
+    Json(req): Json<ProjectRequest>,
+) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let mut workspace = state
+        .workspace
+        .write()
+        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+
+    workspace.method = req.method;
+    workspace.recompute_layout();
+
+    Ok(Json(workspace.to_response(None)))
+}
+
+pub async fn get_track_audio(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let (bytes, content_type) = {
+        let workspace = state
+            .workspace
+            .read()
+            .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
+
+        let track = workspace
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| ApiError::not_found(format!("Track with id {id} not found")))?;
+
+        let audio = track
+            .audio_bytes
+            .clone()
+            .ok_or_else(|| ApiError::not_found("This entry has no audio data attached"))?;
+        let mime = track
+            .content_type
+            .clone()
+            .unwrap_or_else(|| "audio/wav".to_string());
+
+        (audio, mime)
+    };
+
+    Ok(([(header::CONTENT_TYPE, content_type)], bytes).into_response())
+}
