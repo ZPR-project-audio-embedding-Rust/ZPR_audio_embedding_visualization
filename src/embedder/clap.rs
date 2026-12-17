@@ -21,7 +21,11 @@ pub struct ClapEmbedder {
     text_preprocessor: TextPreprocessor,
 }
 
-fn get_or_init_environment() -> Result<Environment> {
+/// Returns the process-wide ONNX Runtime environment, creating it on first use.
+///
+/// `ort` allows only one environment per process: a second `ort::init().build()` fails, even
+/// after the first environment is dropped. Get the environment from here instead of building one.
+pub fn get_or_init_environment() -> Result<Environment> {
     let mut guard = ORT_ENV
         .lock()
         .map_err(|e| anyhow::anyhow!("ORT environment lock poisoned: {e}"))?;
