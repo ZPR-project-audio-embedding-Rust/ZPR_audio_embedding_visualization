@@ -64,6 +64,15 @@ fn file_part(file_name: &'static str, content_type: &'static str, data: &[u8]) -
     }
 }
 
+fn text_part(name: &'static str, value: &str) -> Part {
+    Part {
+        name,
+        file_name: None,
+        content_type: None,
+        data: value.as_bytes().to_vec(),
+    }
+}
+
 /// Builds a multipart/form-data body by hand, the way a browser form would.
 fn multipart_request(uri: &str, parts: &[Part]) -> Request<Body> {
     let mut body = Vec::new();
@@ -462,4 +471,37 @@ async fn upload_without_multipart_gives_json_error() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn upload_ignores_text_fields() {
+    let response = send(
+        &test_state(),
+        multipart_request(
+            "/api/audio",
+            &[
+                text_part("variant", "general"),
+                file_part("a.wav", "audio/wav", b"fake audio"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let workspace = body_json(response).await;
+    assert_eq!(workspace["points"].as_array().unwrap().len(), 1);
+    assert_eq!(workspace["points"][0]["name"], "a.wav");
+}
+
+#[tokio::test]
+async fn import_ignores_text_fields() {
+    let records = json!([{ "name": "x", "embedding": vec![0.1; 512] }]);
+    let response = send(
+        &test_state(),
+        multipart_request(
+            "/api/embeddings",
+            &[text_part("note", "hello"), embeddings_file(&records)],
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
 }

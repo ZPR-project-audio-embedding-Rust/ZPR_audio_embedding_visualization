@@ -80,7 +80,9 @@ pub async fn upload_audio(
             format!("Invalid multipart payload: {}", e.body_text()),
         )
     })? {
-        let file_name = field.file_name().unwrap_or("untitled_audio").to_string();
+        let Some(file_name) = field.file_name().map(str::to_owned) else {
+            continue;
+        };
         let content_type = field
             .content_type()
             .unwrap_or("application/octet-stream")
@@ -163,6 +165,10 @@ pub async fn import_embeddings(
             format!("Invalid multipart payload: {}", e.body_text()),
         )
     })? {
+        if field.file_name().is_none() {
+            continue;
+        }
+
         let bytes = field.bytes().await.map_err(|e| {
             ApiError(
                 e.status(),
