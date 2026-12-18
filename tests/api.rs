@@ -549,3 +549,49 @@ async fn project_is_not_implemented_yet() {
     assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
     assert!(body_json(response).await["error"].is_string());
 }
+
+async fn get_range(range: &str) -> Response<Body> {
+    let state = test_state();
+    let request = multipart_request(
+        "/api/audio",
+        &[file_part("a.wav", "audio/wav", b"0123456789")],
+    );
+    let id = first_id(&body_json(send(&state, request).await).await);
+    send(
+        &state,
+        Request::get(format!("/api/tracks/{id}/audio"))
+            .header(header::RANGE, range)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn range_returns_partial_content() {
+    let response = get_range("bytes=2-4").await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-4/10");
+    assert_eq!(body_bytes(response).await, b"234");
+}
+
+#[tokio::test]
+async fn open_ended_and_suffix_ranges() {
+    assert_eq!(body_bytes(get_range("bytes=7-").await).await, b"789");
+    assert_eq!(body_bytes(get_range("bytes=-3").await).await, b"789");
+}
+
+#[tokio::test]
+async fn range_past_the_end_is_not_satisfiable() {
+    let response = get_range("bytes=10-").await;
+    assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */10");
+}
+
+#[tokio::test]
+async fn several_ranges_get_full_body() {
+    let response = get_range("bytes=0-1,4-5").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(body_bytes(response).await, b"0123456789");
+}

@@ -11,7 +11,7 @@ use axum::{
         multipart::MultipartRejection,
         rejection::{JsonRejection, PathRejection},
     },
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
 use std::sync::Arc;
@@ -293,9 +293,55 @@ pub async fn reproject_workspace() -> ApiError {
     )
 }
 
+enum ByteRange {
+    Full,
+    Partial { start: usize, end: usize },
+    Unsatisfiable,
+}
+
+/// Reads a single `Range: bytes=...` request. Anything else (no header, several ranges,
+/// a malformed value) is answered with the full file, which RFC 9110 allows.
+fn requested_range(headers: &HeaderMap, len: usize) -> ByteRange {
+    let Some(spec) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes="))
+    else {
+        return ByteRange::Full;
+    };
+    if spec.contains(',') {
+        return ByteRange::Full;
+    }
+    let Some((start, end)) = spec.split_once('-') else {
+        return ByteRange::Full;
+    };
+
+    let last = len.saturating_sub(1);
+    let range = match (start.trim(), end.trim()) {
+        ("", suffix) => suffix
+            .parse::<usize>()
+            .ok()
+            .map(|n| (len.saturating_sub(n), last)),
+        (start, "") => start.parse::<usize>().ok().map(|start| (start, last)),
+        (start, end) => match (start.parse::<usize>(), end.parse::<usize>()) {
+            (Ok(start), Ok(end)) if start <= end => Some((start, end.min(last))),
+            _ => None,
+        },
+    };
+
+    match range {
+        None => ByteRange::Full,
+        Some((start, end)) if len > 0 && start <= end && start < len => {
+            ByteRange::Partial { start, end }
+        }
+        Some(_) => ByteRange::Unsatisfiable,
+    }
+}
+
 pub async fn get_track_audio(
     State(state): State<AppState>,
     id: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Path(id) = id?;
     let (bytes, content_type) = {
@@ -322,12 +368,26 @@ pub async fn get_track_audio(
         (audio, mime)
     };
 
-    Ok((
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-        ],
-        bytes,
-    )
-        .into_response())
+    let len = bytes.len();
+    let common_headers = [
+        (header::CONTENT_TYPE, content_type),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        (header::ACCEPT_RANGES, "bytes".to_owned()),
+    ];
+
+    Ok(match requested_range(&headers, len) {
+        ByteRange::Full => (common_headers, bytes).into_response(),
+        ByteRange::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            common_headers,
+            [(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))],
+            bytes.slice(start..=end),
+        )
+            .into_response(),
+        ByteRange::Unsatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+        )
+            .into_response(),
+    })
 }
