@@ -7,6 +7,7 @@ use crate::{
 };
 use axum::{
     Json,
+    body::Bytes,
     extract::{
         Multipart, Path, State,
         multipart::MultipartRejection,
@@ -72,7 +73,7 @@ pub async fn upload_audio(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
     let mut multipart = multipart?;
-    let mut uploaded_files: Vec<(String, Option<String>, Vec<u8>)> = Vec::new();
+    let mut uploaded_files: Vec<(String, Option<String>, Bytes)> = Vec::new();
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         ApiError(
@@ -95,7 +96,7 @@ pub async fn upload_audio(
         })?;
 
         if !bytes.is_empty() {
-            uploaded_files.push((file_name, content_type, bytes.to_vec()));
+            uploaded_files.push((file_name, content_type, bytes));
         }
     }
 

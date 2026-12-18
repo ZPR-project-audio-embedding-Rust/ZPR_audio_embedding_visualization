@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use axum::body::Bytes;
 use uuid::Uuid;
 
 use crate::{
@@ -18,7 +19,7 @@ pub struct TrackEntry {
     pub embedding: Embedding,
     pub x: f32,
     pub y: f32,
-    pub audio_bytes: Option<Vec<u8>>,
+    pub audio_bytes: Option<Bytes>,
     pub content_type: Option<String>,
 }
 
