@@ -505,3 +505,36 @@ async fn import_ignores_text_fields() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+async fn served_headers(content_type: &'static str) -> (String, String) {
+    let state = test_state();
+    let id = first_id(&upload(&state, "a.wav", content_type).await);
+    let response = send(
+        &state,
+        Request::get(format!("/api/tracks/{id}/audio"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let headers = response.headers();
+    (
+        headers[header::CONTENT_TYPE].to_str().unwrap().to_owned(),
+        headers[header::X_CONTENT_TYPE_OPTIONS]
+            .to_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn non_audio_content_type_is_not_served_back() {
+    let (content_type, nosniff) = served_headers("text/html").await;
+    assert_eq!(content_type, "audio/wav");
+    assert_eq!(nosniff, "nosniff");
+}
+
+#[tokio::test]
+async fn audio_content_type_is_kept() {
+    let (content_type, _) = served_headers("audio/mpeg").await;
+    assert_eq!(content_type, "audio/mpeg");
+}

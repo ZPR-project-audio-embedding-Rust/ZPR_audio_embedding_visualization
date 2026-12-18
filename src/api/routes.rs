@@ -72,7 +72,7 @@ pub async fn upload_audio(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
     let mut multipart = multipart?;
-    let mut uploaded_files: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut uploaded_files: Vec<(String, Option<String>, Vec<u8>)> = Vec::new();
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         ApiError(
@@ -85,8 +85,8 @@ pub async fn upload_audio(
         };
         let content_type = field
             .content_type()
-            .unwrap_or("application/octet-stream")
-            .to_string();
+            .filter(|ct| ct.starts_with("audio/"))
+            .map(str::to_owned);
         let bytes = field.bytes().await.map_err(|e| {
             ApiError(
                 e.status(),
@@ -137,7 +137,7 @@ pub async fn upload_audio(
             x: 0.0,
             y: 0.0,
             audio_bytes: Some(bytes),
-            content_type: Some(content_type),
+            content_type,
         });
     }
 
@@ -331,5 +331,12 @@ pub async fn get_track_audio(
         (audio, mime)
     };
 
-    Ok(([(header::CONTENT_TYPE, content_type)], bytes).into_response())
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
