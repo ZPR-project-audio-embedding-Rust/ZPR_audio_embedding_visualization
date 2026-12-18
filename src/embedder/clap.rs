@@ -1,11 +1,11 @@
 use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use hf_hub::HFClient;
 use ort::{environment::Environment, session::Session, value::Tensor};
 
 use crate::embedder::{
-    ClapVariant, Embedding, EmbeddingModel,
+    ClapVariant, Embedding, EmbeddingModel, InvalidAudio,
     audio::{compute_log_mel, decode_to_mono, prepare_waveform},
     l2_normalize,
     text::TextPreprocessor,
@@ -109,8 +109,8 @@ impl EmbeddingModel for ClapEmbedder {
     }
 
     fn embed_audio(&self, audio_bytes: &[u8]) -> Result<Embedding> {
-        let (decoded_audio, sample_rate) = decode_to_mono(audio_bytes)?;
-        let audio_waveform = prepare_waveform(decoded_audio, sample_rate)?;
+        let (decoded_audio, sample_rate) = decode_to_mono(audio_bytes).context(InvalidAudio)?;
+        let audio_waveform = prepare_waveform(decoded_audio, sample_rate).context(InvalidAudio)?;
         let log_mel_spectrum = compute_log_mel(&audio_waveform)?;
 
         let inputs = ort::inputs!["input_features" => Tensor::from_array(log_mel_spectrum)?];

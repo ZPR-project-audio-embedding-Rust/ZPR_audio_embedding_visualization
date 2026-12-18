@@ -30,6 +30,11 @@ impl ClapVariant {
     }
 }
 
+/// Marks an embedding error caused by the uploaded audio itself rather than by the server.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid audio file")]
+pub struct InvalidAudio;
+
 pub fn l2_normalize(v: Embedding) -> Embedding {
     let denominator: f32 = v.dot(&v).sqrt();
 

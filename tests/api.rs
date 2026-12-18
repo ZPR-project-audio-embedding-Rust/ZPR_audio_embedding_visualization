@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use axum::{
     body::Body,
     http::{Request, Response, StatusCode, header},
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use zpr_audio_embedding_visualization::{
     api::router,
-    embedder::{Embedding, EmbeddingModel, MockEmbedder},
+    embedder::{Embedding, EmbeddingModel, InvalidAudio, MockEmbedder},
     state::AppState,
 };
 
@@ -340,4 +340,72 @@ async fn upload_with_wrong_dimension_is_server_error() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[derive(Debug)]
+struct FailingEmbedder {
+    bad_input: bool,
+}
+
+impl EmbeddingModel for FailingEmbedder {
+    fn name(&self) -> &str {
+        "FailingEmbedder"
+    }
+
+    fn dim(&self) -> usize {
+        512
+    }
+
+    fn embed_text(&self, _text: &str) -> Result<Embedding> {
+        Err(anyhow!("text model failed"))
+    }
+
+    fn embed_audio(&self, _audio_bytes: &[u8]) -> Result<Embedding> {
+        if self.bad_input {
+            Err(anyhow!("File format not recognized").context(InvalidAudio))
+        } else {
+            Err(anyhow!("ONNX inference failed"))
+        }
+    }
+}
+
+async fn upload_status(embedder: FailingEmbedder) -> (StatusCode, Value) {
+    let state = AppState::new(Arc::new(embedder));
+    let response = send(
+        &state,
+        multipart_request("/api/audio", &[file_part("a.wav", "audio/wav", b"x")]),
+    )
+    .await;
+    (response.status(), body_json(response).await)
+}
+
+#[tokio::test]
+async fn bad_audio_file_is_client_error() {
+    let (status, body) = upload_status(FailingEmbedder { bad_input: true }).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The message still says why the file is bad, not just "invalid audio file".
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("File format not recognized"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn inference_failure_is_server_error() {
+    let (status, _) = upload_status(FailingEmbedder { bad_input: false }).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn oversized_upload_is_payload_too_large() {
+    let big = vec![0_u8; 50 * 1024 * 1024 + 1];
+    let response = send(
+        &test_state(),
+        multipart_request("/api/audio", &[file_part("big.wav", "audio/wav", &big)]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

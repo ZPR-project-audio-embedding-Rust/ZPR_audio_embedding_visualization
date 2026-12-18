@@ -2,7 +2,7 @@ use crate::{
     api::dto::{
         ErrorResponse, ImportedEmbedding, ProjectRequest, SearchRequest, WorkspaceResponse,
     },
-    embedder::{Embedding, l2_normalize},
+    embedder::{Embedding, InvalidAudio, l2_normalize},
     state::{AppState, TrackEntry},
 };
 use axum::{
@@ -51,20 +51,23 @@ pub async fn upload_audio(
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
     let mut uploaded_files: Vec<(String, String, Vec<u8>)> = Vec::new();
 
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
-    {
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        ApiError(
+            e.status(),
+            format!("Invalid multipart payload: {}", e.body_text()),
+        )
+    })? {
         let file_name = field.file_name().unwrap_or("untitled_audio").to_string();
         let content_type = field
             .content_type()
             .unwrap_or("application/octet-stream")
             .to_string();
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|e| ApiError::bad_request(format!("Failed to read uploaded file: {e}")))?;
+        let bytes = field.bytes().await.map_err(|e| {
+            ApiError(
+                e.status(),
+                format!("Failed to read uploaded file: {}", e.body_text()),
+            )
+        })?;
 
         if !bytes.is_empty() {
             uploaded_files.push((file_name, content_type, bytes.to_vec()));
@@ -87,7 +90,14 @@ pub async fn upload_audio(
         })
         .await
         .map_err(|e| ApiError::internal(format!("Audio embedding task panicked: {e}")))?
-        .map_err(|e| ApiError::bad_request(format!("Failed to embed '{task_name}': {e}")))?;
+        .map_err(|e| {
+            let message = format!("Failed to embed '{task_name}': {e:#}");
+            if e.downcast_ref::<InvalidAudio>().is_some() {
+                ApiError::bad_request(message)
+            } else {
+                ApiError::internal(message)
+            }
+        })?;
 
         if embedding.len() != state.embedder.dim() {
             return Err(ApiError::internal(format!(
@@ -123,15 +133,18 @@ pub async fn import_embeddings(
     let expected_dim = state.embedder.dim();
     let mut imported_entries = Vec::new();
 
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
-    {
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|e| ApiError::bad_request(format!("Failed to read file: {e}")))?;
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        ApiError(
+            e.status(),
+            format!("Invalid multipart payload: {}", e.body_text()),
+        )
+    })? {
+        let bytes = field.bytes().await.map_err(|e| {
+            ApiError(
+                e.status(),
+                format!("Failed to read file: {}", e.body_text()),
+            )
+        })?;
 
         if bytes.is_empty() {
             continue;
