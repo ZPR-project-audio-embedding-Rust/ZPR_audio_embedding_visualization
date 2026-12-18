@@ -12,7 +12,7 @@ use crate::{
     embedder::{Embedding, EmbeddingModel},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TrackEntry {
     pub id: Uuid,
     pub name: String,
@@ -21,6 +21,20 @@ pub struct TrackEntry {
     pub y: f32,
     pub audio_bytes: Option<Bytes>,
     pub content_type: Option<String>,
+}
+
+impl fmt::Debug for TrackEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrackEntry")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("embedding_dim", &self.embedding.len())
+            .field("audio_size", &self.audio_bytes.as_ref().map(Bytes::len))
+            .field("content_type", &self.content_type)
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -91,7 +105,51 @@ impl fmt::Debug for AppState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppState")
             .field("embedder_model", &self.embedder.name())
-            .field("workspace", &self.workspace)
+            // try_read so logging never waits on (or deadlocks with) a held write lock.
+            .field(
+                "tracks",
+                &self.workspace.try_read().map(|w| w.tracks.len()).ok(),
+            )
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedder::MockEmbedder;
+
+    fn entry_with_audio(size: usize) -> TrackEntry {
+        TrackEntry {
+            id: Uuid::nil(),
+            name: "a.wav".to_owned(),
+            embedding: Embedding::zeros(512),
+            x: 0.0,
+            y: 0.0,
+            audio_bytes: Some(Bytes::from(vec![0; size])),
+            content_type: None,
+        }
+    }
+
+    #[test]
+    fn track_debug_shows_audio_size_not_bytes() {
+        let debug = format!("{:?}", entry_with_audio(1_000_000));
+        assert!(debug.contains("audio_size: Some(1000000)"), "{debug}");
+        assert!(debug.len() < 300, "{debug}");
+    }
+
+    #[test]
+    fn app_state_debug_shows_track_count() {
+        let state = AppState::new(Arc::new(MockEmbedder::new(512)));
+        state
+            .workspace
+            .write()
+            .unwrap()
+            .tracks
+            .push(entry_with_audio(1_000_000));
+
+        let debug = format!("{state:?}");
+        assert!(debug.contains("tracks: Some(1)"), "{debug}");
+        assert!(debug.len() < 300, "{debug}");
     }
 }
