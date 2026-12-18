@@ -54,24 +54,22 @@ ZPR_audio_embedding_visualization/
 │       ├── routes.rs         # Handlery endpointów REST API
 │       └── dto.rs            # Struktury żądań i odpowiedzi JSON (Request / Response)
 └── tests/
-    └── api_tests.rs          # Testy integracyjne endpointów REST API
+    └── api.rs                # Testy integracyjne endpointów REST API
 ```
 
 ---
 
 ## Przegląd REST API
 
-| Metoda i ścieżka              | Opis                                                                                                                                                                                 |
-| :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /`                       | Serwuje interfejs webowy (`static/index.html`).                                                                                                                                      |
-| `POST /api/audio`             | Przyjmuje pliki audio (`multipart/form-data`), wylicza embeddingi w ONNX, zapisuje w `AppState` i zwraca zaktualizowane współrzędne 2D.                                              |
-| `POST /api/embeddings`        | Importuje gotowe wektory embeddingów (pliki `.json` lub archiwum `.zip`) z pominięciem sieci ONNX; każdy import dodaje nowy element (nie podmienia istniejących) i przelicza wykres. |
-| `DELETE /api/embeddings/{id}` | Usuwa wybrany utwór lub zewnętrzny embedding z aktywnej przestrzeni.                                                                                                                 |
-| `POST /api/search`            | Przyjmuje zapytanie tekstowe (`JSON`), liczy embedding tekstu i zwraca ranking `similarity score` dla wszystkich elementów.                                                          |
-| `POST /api/project`           | Przelicza współrzędne 2D dla wybranej metody (`umap` / `tsne`) i parametrów bez ponownego uruchamiania modelu AI.                                                                    |
-| `GET /audio/{plik}`           | Strumieniuje wskazany plik dźwiękowy do odtwarzacza `<audio>` w przeglądarce.                                                                                                        |
-
-<!-- TODO: plik audio wskazywać identyfikatorem nadanym przez serwer (np. `GET /api/tracks/{id}/audio`), a nie nazwą pliku. Oryginalna nazwa jest tylko metadaną do wyświetlenia i nigdy nie trafia do ścieżki: chroni to przed ścieżkami typu `../../` oraz przed nazwami zastrzeżonymi na Windows (`con`, `aux`, `nul`). -->
+| Metoda i ścieżka              | Opis                                                                                                                                                                                                       |
+| :---------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                       | Serwuje interfejs webowy (`static/index.html`).                                                                                                                                                            |
+| `POST /api/audio`             | Przyjmuje pliki audio (`multipart/form-data`), wylicza embeddingi w ONNX, zapisuje w `AppState` i zwraca zaktualizowane współrzędne 2D.                                                                    |
+| `POST /api/embeddings`        | Importuje gotowe wektory embeddingów z plików `.json` z pominięciem sieci ONNX; każdy import dodaje nowy element (nie podmienia istniejących) i przelicza wykres. Import z archiwum `.zip` jest planowany. |
+| `DELETE /api/embeddings/{id}` | Usuwa wybrany utwór lub zewnętrzny embedding z aktywnej przestrzeni.                                                                                                                                       |
+| `POST /api/search`            | Przyjmuje zapytanie tekstowe (`JSON`), liczy embedding tekstu i zwraca ranking `similarity score` dla wszystkich elementów.                                                                                |
+| `POST /api/project`           | Przelicza współrzędne 2D dla wybranej metody (`umap` / `tsne`) bez ponownego uruchamiania modelu AI. **Jeszcze niezaimplementowane:** zwraca `501 Not Implemented`.                                        |
+| `GET /api/tracks/{id}/audio`  | Strumieniuje plik dźwiękowy utworu o podanym identyfikatorze (nadanym przez serwer) do odtwarzacza `<audio>` w przeglądarce.                                                                               |
 
 ---
 
