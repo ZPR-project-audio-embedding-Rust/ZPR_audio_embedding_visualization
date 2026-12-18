@@ -538,3 +538,14 @@ async fn audio_content_type_is_kept() {
     let (content_type, _) = served_headers("audio/mpeg").await;
     assert_eq!(content_type, "audio/mpeg");
 }
+
+#[tokio::test]
+async fn project_is_not_implemented_yet() {
+    let response = send(
+        &test_state(),
+        json_request("POST", "/api/project", &json!({ "method": "tsne" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert!(body_json(response).await["error"].is_string());
+}

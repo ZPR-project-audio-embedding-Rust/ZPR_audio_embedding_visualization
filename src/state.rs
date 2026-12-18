@@ -65,6 +65,7 @@ impl WorkspaceData {
         }
     }
 
+    // Placeholder until UMAP / t-SNE is implemented: spreads the points evenly on a circle.
     pub fn recompute_layout(&mut self) {
         let total = self.tracks.len();
         if total == 0 {

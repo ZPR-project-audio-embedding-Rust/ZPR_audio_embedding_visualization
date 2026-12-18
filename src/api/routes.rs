@@ -1,7 +1,5 @@
 use crate::{
-    api::dto::{
-        ErrorResponse, ImportedEmbedding, ProjectRequest, SearchRequest, WorkspaceResponse,
-    },
+    api::dto::{ErrorResponse, ImportedEmbedding, SearchRequest, WorkspaceResponse},
     embedder::{Embedding, InvalidAudio, l2_normalize},
     state::{AppState, TrackEntry},
 };
@@ -288,19 +286,11 @@ pub async fn search_by_text(
     Ok(Json(workspace.to_response(Some(&scores))))
 }
 
-pub async fn reproject_workspace(
-    State(state): State<AppState>,
-    Json(req): Json<ProjectRequest>,
-) -> Result<Json<WorkspaceResponse>, ApiError> {
-    let mut workspace = state
-        .workspace
-        .write()
-        .map_err(|_| ApiError::internal("Workspace lock poisoned"))?;
-
-    workspace.method = req.method;
-    workspace.recompute_layout();
-
-    Ok(Json(workspace.to_response(None)))
+pub async fn reproject_workspace() -> ApiError {
+    ApiError(
+        StatusCode::NOT_IMPLEMENTED,
+        "Projection (UMAP / t-SNE) is not implemented yet".to_owned(),
+    )
 }
 
 pub async fn get_track_audio(
