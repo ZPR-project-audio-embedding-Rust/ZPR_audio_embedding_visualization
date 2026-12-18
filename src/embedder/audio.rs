@@ -49,6 +49,10 @@ pub fn decode_to_mono(audio_bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
         .codec_params
         .sample_rate
         .context("Unknown sample rate")?;
+    anyhow::ensure!(
+        (1..=384_000).contains(&src_sample_rate),
+        "Unsupported sample rate: {src_sample_rate} Hz"
+    );
     let track_id = track.id;
 
     let mut decoder = symphonia::default::get_codecs()
@@ -323,6 +327,14 @@ mod tests {
         assert_eq!(sample_rate, 44_100);
         assert_eq!(mono.len(), 1000);
         assert!(mono.iter().all(|&v| (v - 0.5).abs() < 1e-4));
+    }
+
+    #[test]
+    fn rejects_absurd_sample_rate_before_allocating() {
+        let mut wav = wav_16bit(48_000, 1, &[0; 16]);
+        // Bytes 24..28 of the WAV header hold the sample rate.
+        wav[24..28].copy_from_slice(&4_000_000_000_u32.to_le_bytes());
+        assert!(decode_to_mono(&wav).is_err());
     }
 
     #[test]
