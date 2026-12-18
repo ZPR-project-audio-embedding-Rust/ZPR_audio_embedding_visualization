@@ -2,14 +2,122 @@ use std::sync::Arc;
 
 use axum::{
     body::Body,
-    http::{Request, StatusCode},
+    http::{Request, Response, StatusCode, header},
 };
 use http_body_util::BodyExt;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 use zpr_audio_embedding_visualization::{api::router, embedder::MockEmbedder, state::AppState};
 
+const BOUNDARY: &str = "zpr-test-boundary";
+
 fn test_state() -> AppState {
     AppState::new(Arc::new(MockEmbedder::new(512)))
+}
+
+/// Sends one request; clone the state to send several to the same workspace.
+async fn send(state: &AppState, request: Request<Body>) -> Response<Body> {
+    router(state.clone()).oneshot(request).await.unwrap()
+}
+
+async fn body_bytes(response: Response<Body>) -> Vec<u8> {
+    response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec()
+}
+
+async fn body_json(response: Response<Body>) -> Value {
+    serde_json::from_slice(&body_bytes(response).await).unwrap()
+}
+
+fn json_request(method: &str, uri: &str, body: &Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+struct Part {
+    name: &'static str,
+    file_name: Option<&'static str>,
+    content_type: Option<&'static str>,
+    data: Vec<u8>,
+}
+
+fn file_part(file_name: &'static str, content_type: &'static str, data: &[u8]) -> Part {
+    Part {
+        name: "files",
+        file_name: Some(file_name),
+        content_type: Some(content_type),
+        data: data.to_vec(),
+    }
+}
+
+/// Builds a multipart/form-data body by hand, the way a browser form would.
+fn multipart_request(uri: &str, parts: &[Part]) -> Request<Body> {
+    let mut body = Vec::new();
+    for part in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{}\"", part.name).as_bytes(),
+        );
+        if let Some(file_name) = part.file_name {
+            body.extend_from_slice(format!("; filename=\"{file_name}\"").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n");
+        if let Some(content_type) = part.content_type {
+            body.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(&part.data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+
+    Request::post(uri)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Uploads one fake audio file and returns the workspace JSON.
+async fn upload(state: &AppState, file_name: &'static str, content_type: &'static str) -> Value {
+    let request = multipart_request(
+        "/api/audio",
+        &[file_part(file_name, content_type, b"fake audio")],
+    );
+    let response = send(state, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    body_json(response).await
+}
+
+fn embeddings_file(records: &Value) -> Part {
+    file_part(
+        "embeddings.json",
+        "application/json",
+        records.to_string().as_bytes(),
+    )
+}
+
+async fn import(state: &AppState, records: &Value) -> Response<Body> {
+    send(
+        state,
+        multipart_request("/api/embeddings", &[embeddings_file(records)]),
+    )
+    .await
+}
+
+fn first_id(workspace: &Value) -> String {
+    workspace["points"][0]["id"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -22,4 +130,159 @@ async fn index_serves_html_page() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("<h1>"));
+}
+
+#[tokio::test]
+async fn upload_adds_point_with_audio() {
+    let workspace = upload(&test_state(), "a.wav", "audio/wav").await;
+
+    let points = workspace["points"].as_array().unwrap();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0]["name"], "a.wav");
+    assert_eq!(points[0]["hasAudio"], true);
+}
+
+#[tokio::test]
+async fn upload_without_files_is_rejected() {
+    let response = send(&test_state(), multipart_request("/api/audio", &[])).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn import_rejects_wrong_dimension() {
+    let response = import(
+        &test_state(),
+        &json!([{ "name": "short", "embedding": [0.1, 0.2] }]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn import_rejects_values_that_overflow_f32() {
+    let mut embedding = vec![json!(0.1); 512];
+    embedding[0] = json!(1e39);
+    let response = import(
+        &test_state(),
+        &json!([{ "name": "huge", "embedding": embedding }]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn imported_embeddings_are_normalized() {
+    let state = test_state();
+    // 512 equal numbers chosen so the vector's length is 50.
+    let long_vector = vec![50.0 / 512_f32.sqrt(); 512];
+    let response = import(
+        &state,
+        &json!([{ "name": "long", "embedding": long_vector }]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &state,
+        json_request("POST", "/api/search", &json!({ "query": "rock" })),
+    )
+    .await;
+    let score = body_json(response).await["points"][0]["similarityScore"]
+        .as_f64()
+        .unwrap();
+    assert!(score <= 1.0 + 1e-5, "score {score}");
+}
+
+#[tokio::test]
+async fn delete_removes_point() {
+    let state = test_state();
+    let id = first_id(&upload(&state, "a.wav", "audio/wav").await);
+
+    let response = send(
+        &state,
+        Request::delete(format!("/api/embeddings/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["points"], json!([]));
+}
+
+#[tokio::test]
+async fn delete_unknown_id_is_not_found() {
+    let response = send(
+        &test_state(),
+        Request::delete("/api/embeddings/00000000-0000-0000-0000-000000000000")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn search_rejects_empty_query() {
+    let response = send(
+        &test_state(),
+        json_request("POST", "/api/search", &json!({ "query": "   " })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn search_scores_every_point() {
+    let state = test_state();
+    upload(&state, "a.wav", "audio/wav").await;
+    upload(&state, "b.wav", "audio/wav").await;
+
+    let response = send(
+        &state,
+        json_request("POST", "/api/search", &json!({ "query": "rock" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let workspace = body_json(response).await;
+    let points = workspace["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    for point in points {
+        assert!(point["similarityScore"].is_number(), "{point}");
+    }
+}
+
+#[tokio::test]
+async fn audio_of_uploaded_track_is_served() {
+    let state = test_state();
+    let id = first_id(&upload(&state, "a.wav", "audio/wav").await);
+
+    let response = send(
+        &state,
+        Request::get(format!("/api/tracks/{id}/audio"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_bytes(response).await, b"fake audio");
+}
+
+#[tokio::test]
+async fn audio_of_imported_entry_is_not_found() {
+    let state = test_state();
+    let response = import(
+        &state,
+        &json!([{ "name": "x", "embedding": vec![0.1; 512] }]),
+    )
+    .await;
+    let id = first_id(&body_json(response).await);
+
+    let response = send(
+        &state,
+        Request::get(format!("/api/tracks/{id}/audio"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
