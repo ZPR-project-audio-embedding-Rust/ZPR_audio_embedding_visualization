@@ -89,6 +89,12 @@ pub async fn upload_audio(
         .map_err(|e| ApiError::internal(format!("Audio embedding task panicked: {e}")))?
         .map_err(|e| ApiError::bad_request(format!("Failed to embed '{task_name}': {e}")))?;
 
+        if embedding.len() != state.embedder.dim() {
+            return Err(ApiError::internal(format!(
+                "Embedding of '{name}' has an unexpected dimension"
+            )));
+        }
+
         new_entries.push(TrackEntry {
             id: Uuid::new_v4(),
             name,
@@ -215,6 +221,12 @@ pub async fn search_by_text(
         .await
         .map_err(|e| ApiError::internal(format!("Text embedding task panicked: {e}")))?
         .map_err(|e| ApiError::internal(format!("Text embedding failed: {e}")))?;
+
+    if query_embedding.len() != state.embedder.dim() {
+        return Err(ApiError::internal(
+            "Text embedding has an unexpected dimension",
+        ));
+    }
 
     let workspace = state
         .workspace

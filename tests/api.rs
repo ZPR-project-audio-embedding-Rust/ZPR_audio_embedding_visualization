@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use anyhow::Result;
 use axum::{
     body::Body,
     http::{Request, Response, StatusCode, header},
@@ -7,7 +8,11 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use zpr_audio_embedding_visualization::{api::router, embedder::MockEmbedder, state::AppState};
+use zpr_audio_embedding_visualization::{
+    api::router,
+    embedder::{Embedding, EmbeddingModel, MockEmbedder},
+    state::AppState,
+};
 
 const BOUNDARY: &str = "zpr-test-boundary";
 
@@ -285,4 +290,54 @@ async fn audio_of_imported_entry_is_not_found() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[derive(Debug)]
+struct WrongDimEmbedder;
+
+impl EmbeddingModel for WrongDimEmbedder {
+    fn name(&self) -> &str {
+        "WrongDimEmbedder"
+    }
+
+    fn dim(&self) -> usize {
+        512
+    }
+
+    fn embed_text(&self, _text: &str) -> Result<Embedding> {
+        Ok(Embedding::zeros(4))
+    }
+
+    fn embed_audio(&self, _audio_bytes: &[u8]) -> Result<Embedding> {
+        Ok(Embedding::zeros(4))
+    }
+}
+
+#[tokio::test]
+async fn search_with_wrong_dimension_is_server_error() {
+    let state = AppState::new(Arc::new(WrongDimEmbedder));
+    let response = import(
+        &state,
+        &json!([{ "name": "x", "embedding": vec![0.1; 512] }]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &state,
+        json_request("POST", "/api/search", &json!({ "query": "rock" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn upload_with_wrong_dimension_is_server_error() {
+    let state = AppState::new(Arc::new(WrongDimEmbedder));
+    let response = send(
+        &state,
+        multipart_request("/api/audio", &[file_part("a.wav", "audio/wav", b"x")]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
