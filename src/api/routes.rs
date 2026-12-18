@@ -7,7 +7,11 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Multipart, Path, State},
+    extract::{
+        Multipart, Path, State,
+        multipart::MultipartRejection,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
@@ -37,6 +41,24 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        Self(rejection.status(), rejection.body_text())
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self(rejection.status(), rejection.body_text())
+    }
+}
+
+impl From<MultipartRejection> for ApiError {
+    fn from(rejection: MultipartRejection) -> Self {
+        Self(rejection.status(), rejection.body_text())
+    }
+}
+
 pub async fn index() -> Html<&'static str> {
     Html(include_str!("../../static/index.html"))
 }
@@ -47,8 +69,9 @@ pub async fn health() -> &'static str {
 
 pub async fn upload_audio(
     State(state): State<AppState>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let mut multipart = multipart?;
     let mut uploaded_files: Vec<(String, String, Vec<u8>)> = Vec::new();
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
@@ -128,8 +151,9 @@ pub async fn upload_audio(
 
 pub async fn import_embeddings(
     State(state): State<AppState>,
-    mut multipart: Multipart,
+    multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let mut multipart = multipart?;
     let expected_dim = state.embedder.dim();
     let mut imported_entries = Vec::new();
 
@@ -200,8 +224,9 @@ pub async fn import_embeddings(
 
 pub async fn delete_embedding(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let Path(id) = id?;
     let mut workspace = state
         .workspace
         .write()
@@ -221,8 +246,9 @@ pub async fn delete_embedding(
 
 pub async fn search_by_text(
     State(state): State<AppState>,
-    Json(req): Json<SearchRequest>,
+    request: Result<Json<SearchRequest>, JsonRejection>,
 ) -> Result<Json<WorkspaceResponse>, ApiError> {
+    let Json(req) = request?;
     if req.query.trim().is_empty() {
         return Err(ApiError::bad_request("Search query cannot be empty"));
     }
@@ -272,8 +298,9 @@ pub async fn reproject_workspace(
 
 pub async fn get_track_audio(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Response, ApiError> {
+    let Path(id) = id?;
     let (bytes, content_type) = {
         let workspace = state
             .workspace

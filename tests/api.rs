@@ -409,3 +409,57 @@ async fn oversized_upload_is_payload_too_large() {
     .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn malformed_uuid_gives_json_error() {
+    let response = send(
+        &test_state(),
+        Request::delete("/api/embeddings/not-a-uuid")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn search_without_json_content_type_gives_json_error() {
+    let response = send(
+        &test_state(),
+        Request::post("/api/search")
+            .body(Body::from(r#"{"query": "rock"}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn search_with_broken_json_gives_json_error() {
+    let response = send(
+        &test_state(),
+        Request::post("/api/search")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn upload_without_multipart_gives_json_error() {
+    let response = send(
+        &test_state(),
+        Request::post("/api/audio")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(Body::from("hello"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(response).await["error"].is_string());
+}
